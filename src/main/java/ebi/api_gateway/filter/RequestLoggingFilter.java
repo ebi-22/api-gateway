@@ -1,77 +1,81 @@
 package ebi.api_gateway.filter;
 
 import ebi.api_gateway.logging.service.AuditLogService;
+import ebi.api_gateway.security.JwtAuthenticationFilter;
+import ebi.api_gateway.user.entity.User;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.slf4j.MDC;
+import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.lang.NonNull;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 /**
- * Logs each inbound request with method, URI, status code, duration and user.
- * Assigns a unique X-Request-ID to every request for tracing.
+ * Assigns each request an ID, then logs and audits its outcome.
+ * Ordered before Spring Security so that rejected requests (401, 403, 429) are recorded too.
  */
 @Slf4j
 @Component
-@Order(2)
+@Order(Ordered.HIGHEST_PRECEDENCE + 10)
 @RequiredArgsConstructor
 public class RequestLoggingFilter extends OncePerRequestFilter {
 
+    /** Response header and request attribute carrying the correlation ID. */
+    public static final String REQUEST_ID = "X-Request-ID";
+
+    private static final String MDC_REQUEST_ID = "requestId";
+
     private final AuditLogService auditLogService;
+    private final ClientIpResolver clientIpResolver;
+
+    /** Probes and scrapes arrive every few seconds and would drown the audit trail. */
+    @Override
+    protected boolean shouldNotFilter(@NonNull HttpServletRequest request) {
+        String uri = request.getRequestURI();
+        return uri.startsWith("/actuator/health") || uri.equals("/actuator/prometheus");
+    }
 
     @Override
     protected void doFilterInternal(@NonNull HttpServletRequest request,
                                     @NonNull HttpServletResponse response,
                                     @NonNull FilterChain filterChain)
             throws ServletException, IOException {
-
         String requestId = UUID.randomUUID().toString();
-        long startTime = System.currentTimeMillis();
+        long startTime = System.nanoTime();
+        request.setAttribute(REQUEST_ID, requestId);
+        response.setHeader(REQUEST_ID, requestId);
+        MDC.put(MDC_REQUEST_ID, requestId);
 
-        request.setAttribute("X-Request-ID", requestId);
-        response.setHeader("X-Request-ID", requestId);
-
+        boolean completed = false;
         try {
             filterChain.doFilter(request, response);
+            completed = true;
         } finally {
-            long duration = System.currentTimeMillis() - startTime;
-            int status = response.getStatus();
-            String userEmail = resolveUserEmail();
-            String clientIp = getClientIp(request);
-
-            log.info("[{}] {} {} -> {} ({}ms) user={} ip={}",
-                    requestId, request.getMethod(), request.getRequestURI(),
-                    status, duration, userEmail, clientIp);
-
-            // Async audit log persistence
-            auditLogService.log(requestId, userEmail, request.getMethod(),
-                    request.getRequestURI(), status, clientIp, duration);
+            // An escaping exception becomes a 500 only after this filter has returned
+            int status = completed ? response.getStatus() : HttpServletResponse.SC_INTERNAL_SERVER_ERROR;
+            record(request, requestId, status, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startTime));
+            MDC.remove(MDC_REQUEST_ID);
         }
     }
 
-    private String resolveUserEmail() {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.isAuthenticated() && !"anonymousUser".equals(auth.getPrincipal())) {
-            return auth.getName();
-        }
-        return "anonymous";
-    }
+    private void record(HttpServletRequest request, String requestId, int status, long durationMs) {
+        // The security context is already cleared here, hence the request attribute
+        User user = (User) request.getAttribute(JwtAuthenticationFilter.AUTHENTICATED_USER);
+        String clientIp = clientIpResolver.resolve(request);
 
-    private String getClientIp(HttpServletRequest request) {
-        String xForwardedFor = request.getHeader("X-Forwarded-For");
-        if (xForwardedFor != null && !xForwardedFor.isBlank()) {
-            return xForwardedFor.split(",")[0].trim();
-        }
-        return request.getRemoteAddr();
+        log.info("{} {} -> {} ({}ms) user={} ip={}", request.getMethod(), request.getRequestURI(),
+                status, durationMs, user == null ? "anonymous" : user.getId(), clientIp);
+        auditLogService.log(requestId, user == null ? "anonymous" : user.getEmail(), request.getMethod(),
+                request.getRequestURI(), status, clientIp, durationMs);
     }
 }

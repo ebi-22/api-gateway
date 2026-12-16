@@ -30,6 +30,9 @@ import java.io.IOException;
 @RequiredArgsConstructor
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
+    /** Request attribute holding the User, readable after the security context is cleared. */
+    public static final String AUTHENTICATED_USER = JwtAuthenticationFilter.class.getName() + ".USER";
+
     private static final String BEARER_PREFIX = "Bearer ";
 
     private final JwtService jwtService;
@@ -56,5 +59,6 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         SecurityContext context = SecurityContextHolder.createEmptyContext();
         context.setAuthentication(authentication);
         SecurityContextHolder.setContext(context);
+        request.setAttribute(AUTHENTICATED_USER, user);
     }
 }

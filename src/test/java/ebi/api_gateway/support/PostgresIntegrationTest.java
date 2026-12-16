@@ -1,5 +1,6 @@
 package ebi.api_gateway.support;
 
+import ebi.api_gateway.config.AsyncConfig;
 import ebi.api_gateway.security.JwtService;
 import ebi.api_gateway.user.entity.Role;
 import ebi.api_gateway.user.entity.User;
@@ -8,9 +9,11 @@ import ebi.api_gateway.user.repository.UserRepository;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -21,6 +24,8 @@ import java.io.UncheckedIOException;
 import java.util.Arrays;
 import java.util.Set;
 import java.util.stream.Collectors;
+
+import static org.awaitility.Awaitility.await;
 
 /**
  * Boots the full application against a real PostgreSQL instance with the real Flyway
@@ -38,6 +43,9 @@ public abstract class PostgresIntegrationTest {
 
     @Autowired
     protected MockMvc mvc;
+    @Autowired
+    @Qualifier(AsyncConfig.AUDIT_EXECUTOR)
+    private ThreadPoolTaskExecutor auditExecutor;
     @Autowired
     private UserRepository userRepository;
     @Autowired
@@ -81,6 +89,8 @@ public abstract class PostgresIntegrationTest {
 
     @BeforeEach
     void cleanDatabase() {
+        // Let audit writes of the previous test finish first
+        await().until(() -> auditExecutor.getActiveCount() == 0 && auditExecutor.getQueueSize() == 0);
         jdbc.execute("TRUNCATE refresh_tokens, user_roles, users, audit_logs RESTART IDENTITY CASCADE");
     }
 }
