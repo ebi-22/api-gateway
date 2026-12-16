@@ -11,6 +11,9 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Pattern;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -29,6 +32,9 @@ import org.springframework.web.bind.annotation.*;
 @Tag(name = "User Management", description = "APIs for managing users and their roles")
 public class UserController {
 
+    /** Allow-list: sorting by any entity property would expose the order of password hashes. */
+    private static final String SORT_FIELDS = "id|email|firstName|lastName|enabled|createdDateTime|updatedDateTime";
+
     private final UserService userService;
 
     @GetMapping
@@ -37,15 +43,17 @@ public class UserController {
     public ResponseEntity<PagedResponse<UserResponse>> getUsers(
             @Parameter(description = "Search term (email, first/last name)")
             @RequestParam(required = false) String search,
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "20") int size,
-            @RequestParam(defaultValue = "createdDateTime") String sortBy,
-            @RequestParam(defaultValue = "desc") String sortDir) {
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(100) int size,
+            @RequestParam(defaultValue = "createdDateTime") @Pattern(regexp = SORT_FIELDS,
+                    message = "must be one of: " + SORT_FIELDS) String sortBy,
+            @RequestParam(defaultValue = "desc") @Pattern(regexp = "(?i)asc|desc",
+                    message = "must be asc or desc") String sortDir) {
 
         Sort sort = sortDir.equalsIgnoreCase("asc")
                 ? Sort.by(sortBy).ascending()
                 : Sort.by(sortBy).descending();
-        PageRequest pageable = PageRequest.of(page, size, sort);
+        PageRequest pageable = PageRequest.of(page, size, sort.and(Sort.by("id")));
 
         Page<UserResponse> result = userService.getUsers(search, pageable);
         return ResponseEntity.ok(PagedResponse.of(

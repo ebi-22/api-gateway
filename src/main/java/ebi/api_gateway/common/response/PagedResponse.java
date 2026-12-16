@@ -4,7 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Builder;
 import lombok.Getter;
 
-import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.util.List;
 
 /**
@@ -21,7 +21,7 @@ public class PagedResponse<T> {
     private final PaginationMeta pagination;
 
     @Builder.Default
-    private final LocalDateTime timestamp = LocalDateTime.now();
+    private final OffsetDateTime timestamp = OffsetDateTime.now();
 
     @Getter
     @Builder

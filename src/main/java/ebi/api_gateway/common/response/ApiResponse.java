@@ -4,7 +4,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Builder;
 import lombok.Getter;
 
-import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 
 /**
  * Unified API response wrapper for all endpoints.
@@ -20,7 +20,7 @@ public class ApiResponse<T> {
     private final Object errors;
 
     @Builder.Default
-    private final LocalDateTime timestamp = LocalDateTime.now();
+    private final OffsetDateTime timestamp = OffsetDateTime.now();
 
     public static <T> ApiResponse<T> success(T data, String message) {
         return ApiResponse.<T>builder()

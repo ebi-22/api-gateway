@@ -7,6 +7,8 @@ import ebi.api_gateway.logging.mapper.AuditLogMapper;
 import ebi.api_gateway.logging.service.AuditLogService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
@@ -41,11 +43,11 @@ public class AuditLogController {
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime from,
             @RequestParam(required = false)
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime to,
-            @RequestParam(defaultValue = "0") int page,
-            @RequestParam(defaultValue = "50") int size) {
+            @RequestParam(defaultValue = "0") @Min(0) int page,
+            @RequestParam(defaultValue = "50") @Min(1) @Max(200) int size) {
 
         PageRequest pageable = PageRequest.of(page, size,
-                Sort.by("createdDateTime").descending());
+                Sort.by("createdDateTime", "id").descending());
 
         Page<AuditLogResponse> result = auditLogService
                 .search(userEmail, statusCode, from, to, pageable)
