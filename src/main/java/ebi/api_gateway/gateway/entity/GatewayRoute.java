@@ -1,5 +1,7 @@
 package ebi.api_gateway.gateway.entity;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import ebi.api_gateway.common.entity.BaseAuditEntity;
 import jakarta.persistence.*;
 import lombok.*;
@@ -38,6 +40,7 @@ public class GatewayRoute extends BaseAuditEntity {
     private boolean enabled = true;
 
     @Column(name = "strip_prefix", nullable = false)
+    @JdbcTypeCode(SqlTypes.SMALLINT)
     @Builder.Default
     private int stripPrefix = 0;
 

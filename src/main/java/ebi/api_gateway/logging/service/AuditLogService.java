@@ -2,6 +2,7 @@ package ebi.api_gateway.logging.service;
 
 import ebi.api_gateway.logging.entity.AuditLog;
 import ebi.api_gateway.logging.repository.AuditLogRepository;
+import ebi.api_gateway.logging.repository.AuditLogSpecifications;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -51,6 +52,7 @@ public class AuditLogService {
     public Page<AuditLog> search(String userEmail, Integer statusCode,
                                   OffsetDateTime from, OffsetDateTime to,
                                   Pageable pageable) {
-        return auditLogRepository.search(userEmail, statusCode, from, to, pageable);
+        return auditLogRepository.findAll(
+                AuditLogSpecifications.matching(userEmail, statusCode, from, to), pageable);
     }
 }

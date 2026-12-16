@@ -11,6 +11,7 @@ import ebi.api_gateway.user.entity.User;
 import ebi.api_gateway.user.mapper.UserMapper;
 import ebi.api_gateway.user.repository.RoleRepository;
 import ebi.api_gateway.user.repository.UserRepository;
+import ebi.api_gateway.user.repository.UserSpecifications;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -49,7 +50,7 @@ public class UserService implements UserDetailsService {
      */
     @Transactional(readOnly = true)
     public Page<UserResponse> getUsers(String search, Pageable pageable) {
-        return userRepository.searchActiveUsers(search, pageable)
+        return userRepository.findAll(UserSpecifications.activeMatching(search), pageable)
                 .map(userMapper::toResponse);
     }
 
