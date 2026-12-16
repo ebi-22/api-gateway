@@ -26,9 +26,9 @@ public class RefreshToken extends BaseAuditEntity {
     @Column(name = "id")
     private Long id;
 
-    /** The signed JWT string — treat as a secret at rest. */
-    @Column(name = "token", nullable = false, unique = true, length = 512)
-    private String token;
+    /** Hex SHA-256 digest; the token itself is only ever known to the client. */
+    @Column(name = "token_hash", nullable = false, unique = true, length = 64)
+    private String tokenHash;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "user_id", nullable = false)
@@ -45,17 +45,19 @@ public class RefreshToken extends BaseAuditEntity {
     @Column(name = "revoked_at")
     private OffsetDateTime revokedAt;
 
+    /** True when revoked because it was exchanged for a new token. */
+    @Column(name = "rotated", nullable = false)
+    @Builder.Default
+    private boolean rotated = false;
+
     public boolean isExpired() {
         return OffsetDateTime.now().isAfter(expiresAt);
     }
 
-    public boolean isValid() {
-        return !revoked && !isExpired();
-    }
-
-    /** Revoke this token, recording the exact revocation timestamp. */
-    public void revoke() {
+    /** Revokes this token because a replacement is being issued. */
+    public void rotate() {
         this.revoked = true;
         this.revokedAt = OffsetDateTime.now();
+        this.rotated = true;
     }
 }

@@ -16,6 +16,8 @@ import lombok.*;
 @AllArgsConstructor
 public class Role extends BaseAuditEntity {
 
+    public static final String ADMIN = "ROLE_ADMIN";
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     @Column(name = "id")

@@ -46,9 +46,15 @@ server:
 
 # JWT Configuration
 jwt:
-  secret: ${JWT_SECRET:ThisIsAVeryLongSecretKeyForJWTSigningThatIsAtLeast256BitsLong!!!!}
+  secret: ${JWT_SECRET:}   # Required, no default: the application refuses to start without it
   access-token-expiration: ${JWT_ACCESS_EXPIRATION:900000}       # 15 minutes in ms
   refresh-token-expiration: ${JWT_REFRESH_EXPIRATION:604800000}  # 7 days in ms
+
+# Creates the first administrator if none exists. Unset after the first start.
+bootstrap:
+  admin:
+    email: ${BOOTSTRAP_ADMIN_EMAIL:}
+    password: ${BOOTSTRAP_ADMIN_PASSWORD:}
 
 # Rate Limiting Configuration
 rate-limiting:

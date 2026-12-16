@@ -6,6 +6,7 @@ import ebi.api_gateway.auth.dto.request.RegisterRequest;
 import ebi.api_gateway.auth.dto.response.AuthResponse;
 import ebi.api_gateway.auth.service.AuthService;
 import ebi.api_gateway.common.response.ApiResponse;
+import ebi.api_gateway.user.entity.User;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -15,12 +16,11 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.web.bind.annotation.*;
 
 /**
  * Authentication endpoints: register, login, refresh, logout.
- * All endpoints here are publicly accessible (configured in SecurityConfig).
+ * All except logout are publicly accessible (configured in SecurityConfig).
  */
 @RestController
 @RequestMapping("/api/v1/auth")
@@ -63,8 +63,8 @@ public class AuthController {
     @Operation(summary = "Logout current user",
                description = "Revokes all active refresh tokens for the authenticated user")
     public ResponseEntity<ApiResponse<Void>> logout(
-            @AuthenticationPrincipal UserDetails userDetails) {
-        authService.logout(userDetails.getUsername());
+            @AuthenticationPrincipal User user) {
+        authService.logout(user.getId());
         return ResponseEntity.ok(ApiResponse.success(null, "Logged out successfully"));
     }
 }
