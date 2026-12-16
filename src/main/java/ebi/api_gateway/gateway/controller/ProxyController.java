@@ -5,13 +5,17 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
-import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.io.IOException;
 
 /**
  * Reverse-proxy controller. Forwards authenticated requests to downstream services.
- * Path: /api/v1/proxy/{routeId}/**
  */
 @RestController
 @RequestMapping("/api/v1/proxy")
@@ -21,16 +25,18 @@ public class ProxyController {
 
     private final ProxyService proxyService;
 
-    @RequestMapping(value = "/{routeId}/**", method = {
-            RequestMethod.GET, RequestMethod.POST, RequestMethod.PUT,
+    @RequestMapping(value = "/{service}/**", method = {
+            RequestMethod.GET, RequestMethod.HEAD, RequestMethod.POST, RequestMethod.PUT,
             RequestMethod.PATCH, RequestMethod.DELETE
     })
     @Operation(summary = "Proxy request to a downstream service",
-               description = "Forwards the request to the microservice registered under the given routeId")
-    public ResponseEntity<byte[]> proxy(
-            @Parameter(description = "The route ID as registered in gateway routes")
-            @PathVariable String routeId,
-            HttpServletRequest request) {
-        return proxyService.proxy(request, routeId);
+               description = "Forwards the request to the route whose path pattern matches, " +
+                             "or else to the route whose ID equals the first path segment")
+    public void proxy(
+            @Parameter(description = "First path segment, e.g. 'users' for /api/v1/proxy/users/**")
+            @PathVariable String service,
+            HttpServletRequest request,
+            HttpServletResponse response) throws IOException {
+        proxyService.proxy(request, response, service);
     }
 }

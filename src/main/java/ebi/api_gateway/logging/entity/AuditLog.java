@@ -1,5 +1,7 @@
 package ebi.api_gateway.logging.entity;
 
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -37,7 +39,8 @@ public class AuditLog {
     private String uri;
 
     /** HTTP status code (100–599). Maps to SMALLINT in PostgreSQL. */
-    @Column(name = "status_code", columnDefinition = "SMALLINT")
+    @Column(name = "status_code")
+    @JdbcTypeCode(SqlTypes.SMALLINT)
     private Integer statusCode;
 
     /** Client IP address — supports both IPv4 and full IPv6 notation (up to 45 chars). */

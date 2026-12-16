@@ -2,6 +2,7 @@ package ebi.api_gateway.gateway.controller;
 
 import ebi.api_gateway.common.response.ApiResponse;
 import ebi.api_gateway.gateway.dto.request.CreateRouteRequest;
+import ebi.api_gateway.gateway.dto.request.UpdateRouteRequest;
 import ebi.api_gateway.gateway.dto.response.RouteResponse;
 import ebi.api_gateway.gateway.service.GatewayRouteService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -54,6 +55,16 @@ public class GatewayRouteController {
             @Valid @RequestBody CreateRouteRequest request) {
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.success(routeService.createRoute(request), "Route created successfully"));
+    }
+
+    @PutMapping("/{id}")
+    @PreAuthorize("hasAuthority('ROLE_ADMIN')")
+    @Operation(summary = "Update a gateway route", description = "Replaces everything except the route ID")
+    public ResponseEntity<ApiResponse<RouteResponse>> updateRoute(
+            @PathVariable Long id,
+            @Valid @RequestBody UpdateRouteRequest request) {
+        return ResponseEntity.ok(ApiResponse.success(routeService.updateRoute(id, request),
+                "Route updated successfully"));
     }
 
     @PatchMapping("/{id}/toggle")

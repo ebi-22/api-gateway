@@ -15,4 +15,9 @@ public class LoginRequest {
 
     @NotBlank(message = "Password is required")
     private String password;
+
+    // Trimmed before validation, so that padding cannot satisfy a minimum length
+    public void setEmail(String email) {
+        this.email = email == null ? null : email.trim();
+    }
 }

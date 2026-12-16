@@ -2,6 +2,7 @@ package ebi.api_gateway.user.service;
 
 import ebi.api_gateway.auth.repository.RefreshTokenRepository;
 import ebi.api_gateway.exception.BusinessException;
+import ebi.api_gateway.exception.ConflictException;
 import ebi.api_gateway.exception.ResourceNotFoundException;
 import ebi.api_gateway.user.dto.request.AssignRoleRequest;
 import ebi.api_gateway.user.dto.request.UpdateUserRequest;
@@ -11,6 +12,7 @@ import ebi.api_gateway.user.entity.User;
 import ebi.api_gateway.user.mapper.UserMapper;
 import ebi.api_gateway.user.repository.RoleRepository;
 import ebi.api_gateway.user.repository.UserRepository;
+import ebi.api_gateway.user.repository.UserSpecifications;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -49,7 +51,7 @@ public class UserService implements UserDetailsService {
      */
     @Transactional(readOnly = true)
     public Page<UserResponse> getUsers(String search, Pageable pageable) {
-        return userRepository.searchActiveUsers(search, pageable)
+        return userRepository.findAll(UserSpecifications.activeMatching(search), pageable)
                 .map(userMapper::toResponse);
     }
 
@@ -120,6 +122,9 @@ public class UserService implements UserDetailsService {
             throw new BusinessException("User does not have role: " + roleName);
         }
 
+        if (Role.ADMIN.equals(roleName)) {
+            requireAnotherAdmin(user);
+        }
         user.getRoles().remove(role);
         User saved = userRepository.save(user);
         log.info("Role {} removed from user {}", role.getName(), user.getId());
@@ -135,6 +140,10 @@ public class UserService implements UserDetailsService {
             throw new BusinessException("Cannot enable a deleted user. User must be restored first.");
         }
         
+        if (!enabled) {
+            requireAnotherAdmin(user);
+            refreshTokenRepository.revokeAllUserTokens(user);
+        }
         user.setEnabled(enabled);
         userRepository.save(user);
         log.info("User {} {}", user.getId(), enabled ? "enabled" : "disabled");
@@ -150,6 +159,8 @@ public class UserService implements UserDetailsService {
             return;
         }
         
+        requireAnotherAdmin(user);
+
         // Soft-delete: preserve the user row for audit trail integrity
         user.setDeletedAt(OffsetDateTime.now());
         user.setEnabled(false);
@@ -157,6 +168,15 @@ public class UserService implements UserDetailsService {
         // Revoke all outstanding refresh tokens immediately
         refreshTokenRepository.revokeAllUserTokens(user);
         log.info("User {} soft-deleted", user.getId());
+    }
+
+    /** Prevents locking everyone out of administration. */
+    private void requireAnotherAdmin(User user) {
+        boolean isActiveAdmin = user.isEnabled()
+                && user.getRoles().stream().anyMatch(role -> Role.ADMIN.equals(role.getName()));
+        if (isActiveAdmin && userRepository.countActiveWithRole(Role.ADMIN) <= 1) {
+            throw new ConflictException("The last active administrator cannot be removed or disabled");
+        }
     }
 
     private User findUserById(Long id) {

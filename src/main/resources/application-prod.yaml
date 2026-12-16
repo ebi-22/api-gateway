@@ -1,0 +1,29 @@
+# Overrides for SPRING_PROFILES_ACTIVE=prod
+
+spring:
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+
+# Health and metrics move to a port that must not be reachable from outside.
+# Prometheus can scrape it without a token (see SecurityConfig).
+management:
+  server:
+    port: ${MANAGEMENT_PORT:9090}
+
+# No localhost origins in production: none are allowed unless configured
+cors:
+  allowed-origins: ${CORS_ALLOWED_ORIGINS:}
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+# JSON to stdout for the log collector; no files inside the container
+logging:
+  file:
+    name: ""
+  structured:
+    format:
+      console: ecs

@@ -1,35 +1,18 @@
 package ebi.api_gateway.gateway.dto.request;
 
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.Getter;
 import lombok.Setter;
-import org.hibernate.validator.constraints.URL;
 
 @Getter
 @Setter
-public class CreateRouteRequest {
+public class CreateRouteRequest extends UpdateRouteRequest {
 
     @NotBlank(message = "Route ID is required")
     @Size(max = 100, message = "Route ID must be at most 100 characters")
+    @Pattern(regexp = "[a-z0-9][a-z0-9-]*[a-z0-9]",
+            message = "Route ID must have at least two characters: lowercase letters, digits and inner hyphens")
     private String routeId;
-
-    @NotBlank(message = "Service name is required")
-    @Size(max = 100, message = "Service name must be at most 100 characters")
-    private String serviceName;
-
-    @NotBlank(message = "URI is required")
-    @Size(max = 500, message = "URI must be at most 500 characters")
-    private String uri;
-
-    @NotBlank(message = "Path pattern is required")
-    @Size(max = 500, message = "Path pattern must be at most 500 characters")
-    private String pathPattern;
-
-    @PositiveOrZero(message = "Strip prefix must be zero or positive")
-    private int stripPrefix = 0;
-
-    @Size(max = 500, message = "Description must be at most 500 characters")
-    private String description;
 }

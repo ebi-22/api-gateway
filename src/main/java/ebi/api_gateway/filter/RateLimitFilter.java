@@ -3,13 +3,14 @@ package ebi.api_gateway.filter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import ebi.api_gateway.common.response.ApiResponse;
 import ebi.api_gateway.config.RateLimitProperties;
+import ebi.api_gateway.user.entity.User;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.lang.NonNull;
@@ -17,42 +18,40 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.util.UrlPathHelper;
 
 import java.io.IOException;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+import java.util.Arrays;
+import java.util.HexFormat;
 
 /**
- * Thread-safe sliding-window rate limiter (per IP + per authenticated user).
- * Uses an in-memory ConcurrentHashMap with automatic cleanup — suitable for single-node deployment.
- * For multi-node horizontal scaling, replace with Redis-backed implementation.
+ * Limits requests per user, or per client IP when unauthenticated. Authentication endpoints
+ * have a separate, stricter per-IP budget.
  *
- * SECURITY: Only trusts X-Forwarded-For if the request comes from a known proxy/load balancer.
+ * Runs inside the security filter chain, after the JWT filter (so the user is known) and
+ * before authorization (so rejected requests are counted too). See SecurityConfig.
  */
 @Slf4j
 @Component
-@Order(1)
+@RequiredArgsConstructor
 public class RateLimitFilter extends OncePerRequestFilter {
 
-    private final RateLimitProperties rateLimitProperties;
+    private static final String AUTH_PATH = "/api/v1/auth/";
+    private static final String ACTUATOR_PATH = "/actuator/";
+    private static final int IPV6_NETWORK_BYTES = 8;
+
+    private final RateLimitProperties properties;
+    private final RateLimiter rateLimiter;
+    private final ClientIpResolver clientIpResolver;
     private final ObjectMapper objectMapper;
 
-    private final ConcurrentHashMap<String, WindowCounter> counters = new ConcurrentHashMap<>();
-    private final ScheduledExecutorService cleanupExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "rate-limit-cleanup");
-        t.setDaemon(true);
-        return t;
-    });
-
-    public RateLimitFilter(RateLimitProperties rateLimitProperties, ObjectMapper objectMapper) {
-        this.rateLimitProperties = rateLimitProperties;
-        this.objectMapper = objectMapper;
-        // Cleanup stale counters every 2 minutes to prevent memory leak
-        cleanupExecutor.scheduleAtFixedRate(this::cleanupStaleCounters, 2, 2, TimeUnit.MINUTES);
+    /** Health probes and metric scrapes must not compete with client traffic. */
+    @Override
+    protected boolean shouldNotFilter(@NonNull HttpServletRequest request) {
+        return !properties.isEnabled() || decodedPath(request).startsWith(ACTUATOR_PATH);
     }
 
     @Override
@@ -60,141 +59,52 @@ public class RateLimitFilter extends OncePerRequestFilter {
                                     @NonNull HttpServletResponse response,
                                     @NonNull FilterChain filterChain)
             throws ServletException, IOException {
+        boolean authEndpoint = decodedPath(request).startsWith(AUTH_PATH);
+        int limit = authEndpoint
+                ? properties.getAuthRequestsPerMinute()
+                : properties.getDefaultRequestsPerMinute();
+        String key = authEndpoint ? "auth:" + ipKey(request) : "api:" + userOrIpKey(request);
 
-        if (!rateLimitProperties.isEnabled()) {
+        RateLimiter.Decision decision = rateLimiter.tryAcquire(key, limit);
+        response.setHeader("X-Rate-Limit-Limit", String.valueOf(limit));
+        response.setHeader("X-Rate-Limit-Remaining", String.valueOf(decision.remaining()));
+
+        if (decision.allowed()) {
             filterChain.doFilter(request, response);
             return;
         }
-
-        String key = resolveKey(request);
-        int limit = resolveLimit(request);
-
-        WindowCounter counter = counters.computeIfAbsent(key, k -> new WindowCounter());
-        int remaining = counter.incrementAndGet(limit);
-
-        if (remaining < 0) {
-            log.warn("Rate limit exceeded for key: {}", key);
-            response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
-            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-            response.setHeader("X-Rate-Limit-Limit", String.valueOf(limit));
-            response.setHeader("X-Rate-Limit-Remaining", "0");
-            response.setHeader("Retry-After", "60");
-            objectMapper.writeValue(response.getWriter(),
-                    ApiResponse.error("Rate limit exceeded. Please retry after 60 seconds."));
-            return;
-        }
-
-        response.setHeader("X-Rate-Limit-Limit", String.valueOf(limit));
-        response.setHeader("X-Rate-Limit-Remaining", String.valueOf(remaining));
-        filterChain.doFilter(request, response);
+        log.warn("Rate limit exceeded for {}", key);
+        response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
+        response.setHeader(HttpHeaders.RETRY_AFTER, String.valueOf(decision.retryAfterSeconds()));
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        objectMapper.writeValue(response.getWriter(), ApiResponse.error(
+                "Rate limit exceeded. Please retry after " + decision.retryAfterSeconds() + " seconds."));
     }
 
-    private String resolveKey(HttpServletRequest request) {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.isAuthenticated() && !"anonymousUser".equals(auth.getPrincipal())) {
-            return "user:" + auth.getName();
-        }
-        return "ip:" + getClientIp(request);
+    /** Decoded, so that percent-encoding a letter does not escape the stricter limit. */
+    private static String decodedPath(HttpServletRequest request) {
+        return UrlPathHelper.defaultInstance.getPathWithinApplication(request);
     }
 
-    private int resolveLimit(HttpServletRequest request) {
-        if (request.getRequestURI().startsWith("/api/v1/auth/")) {
-            return rateLimitProperties.getAuthRequestsPerMinute();
+    private String userOrIpKey(HttpServletRequest request) {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication != null && authentication.getPrincipal() instanceof User user) {
+            return "user:" + user.getId();
         }
-        return rateLimitProperties.getDefaultRequestsPerMinute();
+        return ipKey(request);
     }
 
-    /**
-     * Extracts client IP with X-Forwarded-For validation.
-     * SECURITY: Only trusts X-Forwarded-For from known proxies to prevent spoofing.
-     * In production, configure a whitelist of trusted proxy IPs.
-     */
-    private String getClientIp(HttpServletRequest request) {
-        String remoteAddr = request.getRemoteAddr();
-        
-        // TODO PRODUCTION: Replace with actual trusted proxy check
-        // Example: if (TRUSTED_PROXIES.contains(remoteAddr)) { ... }
-        boolean isTrustedProxy = "127.0.0.1".equals(remoteAddr) || "0:0:0:0:0:0:0:1".equals(remoteAddr);
-        
-        if (isTrustedProxy) {
-            String xForwardedFor = request.getHeader("X-Forwarded-For");
-            if (xForwardedFor != null && !xForwardedFor.isBlank()) {
-                // X-Forwarded-For format: client, proxy1, proxy2
-                // The leftmost IP is the original client
-                return xForwardedFor.split(",")[0].trim();
-            }
-        }
-        
-        // Direct connection or untrusted proxy — use socket remote address
-        return remoteAddr;
-    }
-
-    /**
-     * Removes counters that haven't been accessed in the last 5 minutes.
-     * Prevents unbounded memory growth in long-running applications.
-     */
-    private void cleanupStaleCounters() {
+    /** IPv6 clients usually control a whole /64, so they are limited by network. */
+    private String ipKey(HttpServletRequest request) {
+        String ip = clientIpResolver.resolve(request);
         try {
-            long cutoff = System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(5);
-            int before = counters.size();
-            counters.entrySet().removeIf(entry -> entry.getValue().isStale(cutoff));
-            int removed = before - counters.size();
-            if (removed > 0) {
-                log.debug("Cleaned up {} stale rate limit counters", removed);
+            if (ip.contains(":") && InetAddress.getByName(ip) instanceof Inet6Address address) {
+                byte[] network = Arrays.copyOf(address.getAddress(), IPV6_NETWORK_BYTES);
+                return "ip6net:" + HexFormat.of().formatHex(network);
             }
-        } catch (Exception e) {
-            log.error("Rate limit cleanup failed: {}", e.getMessage(), e);
+        } catch (UnknownHostException e) {
+            log.debug("Unparseable client address, using it verbatim");
         }
-    }
-
-    /**
-     * Thread-safe sliding 1-minute window counter.
-     * Uses AtomicLong and AtomicInteger for lock-free concurrency.
-     */
-    private static class WindowCounter {
-        private static final long WINDOW_MS = 60_000L;
-        private final AtomicLong windowStart = new AtomicLong(System.currentTimeMillis());
-        private final AtomicInteger count = new AtomicInteger(0);
-        private final AtomicLong lastAccess = new AtomicLong(System.currentTimeMillis());
-
-        /**
-         * Thread-safe increment with automatic window reset.
-         * Returns remaining capacity (negative means limit exceeded).
-         */
-        int incrementAndGet(int limit) {
-            long now = System.currentTimeMillis();
-            lastAccess.set(now);
-            
-            long currentWindowStart = windowStart.get();
-            if (now - currentWindowStart > WINDOW_MS) {
-                // Window expired — reset atomically
-                if (windowStart.compareAndSet(currentWindowStart, now)) {
-                    count.set(1);
-                    return limit - 1;
-                }
-                // Another thread reset the window — fall through to normal increment
-            }
-            
-            int current = count.incrementAndGet();
-            return limit - current;
-        }
-
-        boolean isStale(long cutoffTimestamp) {
-            return lastAccess.get() < cutoffTimestamp;
-        }
-    }
-
-    @Override
-    public void destroy() {
-        cleanupExecutor.shutdown();
-        try {
-            if (!cleanupExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
-                cleanupExecutor.shutdownNow();
-            }
-        } catch (InterruptedException e) {
-            cleanupExecutor.shutdownNow();
-            Thread.currentThread().interrupt();
-        }
-        super.destroy();
+        return "ip:" + ip;
     }
 }

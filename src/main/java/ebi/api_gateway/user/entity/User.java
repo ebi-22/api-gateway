@@ -10,6 +10,7 @@ import org.springframework.security.core.userdetails.UserDetails;
 import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -32,7 +33,8 @@ public class User extends BaseAuditEntity implements UserDetails {
     @Column(name = "id")
     private Long id;
 
-    @Column(name = "email", nullable = false, unique = true, length = 255)
+    /** Unique among active users only (partial index idx_users_email_active). */
+    @Column(name = "email", nullable = false, length = 255)
     private String email;
 
     /** BCrypt hash — never log or expose this field. */
@@ -71,6 +73,11 @@ public class User extends BaseAuditEntity implements UserDetails {
     private Set<Role> roles = new HashSet<>();
 
     // ---- Derived helpers ----
+
+    /** Canonical form under which emails are stored and looked up. */
+    public static String normalizeEmail(String email) {
+        return email.trim().toLowerCase(Locale.ROOT);
+    }
 
     public boolean isDeleted() {
         return deletedAt != null;

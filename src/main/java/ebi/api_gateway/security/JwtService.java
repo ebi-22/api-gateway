@@ -1,138 +1,86 @@
 package ebi.api_gateway.security;
 
+import ebi.api_gateway.user.entity.User;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
-import io.jsonwebtoken.security.WeakKeyException;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.stereotype.Service;
 
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Date;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.function.Function;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 
 /**
- * Handles JWT creation, parsing, and validation.
- * Never logs token values or secrets.
+ * Issues and verifies JWT access tokens.
+ * The subject is the user ID rather than the email: emails can be re-registered after an
+ * account is deleted, and must not let an old token act as the new account.
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class JwtService {
 
+    private static final int MIN_SECRET_BYTES = 32;
+    private static final String TYPE_CLAIM = "type";
+    private static final String ACCESS_TYPE = "access";
+
+    /** Values published in this repository's history; anyone could sign tokens with them. */
+    private static final Set<String> PUBLISHED_SECRETS = Set.of(
+            "ThisIsAVeryLongSecretKeyForJWTSigningThatIsAtLeast256BitsLong!!!!",
+            "ThisMustBeAtLeast32CharactersLongForHMACSHA256Security!!",
+            "YourProductionSecretKeyMustBeAtLeast32Characters!!");
+
     private final JwtProperties jwtProperties;
     private SecretKey signingKey;
 
-    /**
-     * Validates JWT secret strength at application startup.
-     * HMAC-SHA256 requires minimum 256 bits (32 bytes).
-     */
     @PostConstruct
-    public void init() {
+    void init() {
         String secret = jwtProperties.getSecret();
         if (secret == null || secret.isBlank()) {
-            throw new IllegalStateException("JWT secret is not configured. Set JWT_SECRET environment variable.");
+            throw new IllegalStateException("JWT secret is not configured. Set the JWT_SECRET environment variable.");
+        }
+        if (PUBLISHED_SECRETS.contains(secret)) {
+            throw new IllegalStateException("JWT_SECRET is a publicly known example value. Generate a new one.");
         }
         byte[] keyBytes = secret.getBytes(StandardCharsets.UTF_8);
-        if (keyBytes.length < 32) {
-            throw new IllegalStateException(
-                    "JWT secret is too weak. Minimum 256 bits (32 characters) required for HMAC-SHA256. " +
-                    "Current length: " + keyBytes.length + " bytes."
-            );
+        if (keyBytes.length < MIN_SECRET_BYTES) {
+            throw new IllegalStateException("JWT secret is too weak: at least " + MIN_SECRET_BYTES + " bytes are required.");
         }
-        try {
-            this.signingKey = Keys.hmacShaKeyFor(keyBytes);
-            log.info("JWT signing key initialized successfully (key strength: {} bits)", keyBytes.length * 8);
-        } catch (WeakKeyException e) {
-            throw new IllegalStateException("JWT secret key is cryptographically weak: " + e.getMessage(), e);
-        }
+        signingKey = Keys.hmacShaKeyFor(keyBytes);
     }
 
-    private SecretKey getSigningKey() {
-        return signingKey;
-    }
-
-    public String generateAccessToken(UserDetails userDetails) {
-        Map<String, Object> claims = new HashMap<>();
-        claims.put("type", "access");
-        return buildToken(claims, userDetails, jwtProperties.getAccessTokenExpiration());
-    }
-
-    public String generateRefreshToken(UserDetails userDetails) {
-        Map<String, Object> claims = new HashMap<>();
-        claims.put("type", "refresh");
-        return buildToken(claims, userDetails, jwtProperties.getRefreshTokenExpiration());
-    }
-
-    private String buildToken(Map<String, Object> extraClaims,
-                               UserDetails userDetails,
-                               long expiration) {
+    public String generateAccessToken(User user) {
+        Instant now = Instant.now();
         return Jwts.builder()
-                .claims(extraClaims)
-                .subject(userDetails.getUsername())
-                .issuedAt(new Date())
-                .expiration(new Date(System.currentTimeMillis() + expiration))
-                .signWith(getSigningKey())
+                .id(UUID.randomUUID().toString())
+                .subject(String.valueOf(user.getId()))
+                .claim(TYPE_CLAIM, ACCESS_TYPE)
+                .issuedAt(Date.from(now))
+                .expiration(Date.from(now.plusMillis(jwtProperties.getAccessTokenExpiration())))
+                .signWith(signingKey)
                 .compact();
     }
 
-    public String extractUsername(String token) {
-        return extractClaim(token, Claims::getSubject);
-    }
-
-    public <T> T extractClaim(String token, Function<Claims, T> claimsResolver) {
-        final Claims claims = extractAllClaims(token);
-        return claimsResolver.apply(claims);
-    }
-
-    public boolean isTokenValid(String token, UserDetails userDetails) {
+    /** Returns the user ID if the token is an authentic, unexpired access token. */
+    public Optional<Long> verifyAccessToken(String token) {
         try {
-            final String username = extractUsername(token);
-            return username.equals(userDetails.getUsername()) && !isTokenExpired(token);
+            Claims claims = Jwts.parser().verifyWith(signingKey).build()
+                    .parseSignedClaims(token).getPayload();
+            if (!ACCESS_TYPE.equals(claims.get(TYPE_CLAIM, String.class))) {
+                return Optional.empty();
+            }
+            return Optional.of(Long.valueOf(claims.getSubject()));
         } catch (JwtException | IllegalArgumentException e) {
-            log.warn("JWT validation failed: {}", e.getMessage());
-            return false;
+            log.debug("Rejected access token: {}", e.getClass().getSimpleName());
+            return Optional.empty();
         }
-    }
-
-    public boolean isAccessToken(String token) {
-        try {
-            String type = extractClaim(token, claims -> claims.get("type", String.class));
-            return "access".equals(type);
-        } catch (JwtException e) {
-            return false;
-        }
-    }
-
-    public boolean isRefreshToken(String token) {
-        try {
-            String type = extractClaim(token, claims -> claims.get("type", String.class));
-            return "refresh".equals(type);
-        } catch (JwtException e) {
-            return false;
-        }
-    }
-
-    private boolean isTokenExpired(String token) {
-        return extractExpiration(token).before(new Date());
-    }
-
-    private Date extractExpiration(String token) {
-        return extractClaim(token, Claims::getExpiration);
-    }
-
-    private Claims extractAllClaims(String token) {
-        return Jwts.parser()
-                .verifyWith(getSigningKey())
-                .build()
-                .parseSignedClaims(token)
-                .getPayload();
     }
 }
