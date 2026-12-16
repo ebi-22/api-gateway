@@ -5,12 +5,13 @@ spring:
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/api_gateway_db}
     username: ${DB_USERNAME:postgres}
-    password: ${DB_PASSWORD:postgres}
+    password: ${DB_PASSWORD:}
     driver-class-name: org.postgresql.Driver
     hikari:
-      maximum-pool-size: 10
+      maximum-pool-size: ${DB_POOL_SIZE:10}
       minimum-idle: 2
-      connection-timeout: 30000
+      # Fail fast: waiting longer only piles up request threads
+      connection-timeout: 5000
       idle-timeout: 600000
       max-lifetime: 1800000
 
@@ -110,8 +111,13 @@ management:
   endpoint:
     health:
       show-details: when-authorized
-    prometheus:
-      enabled: true
+      roles: ROLE_ADMIN
+      probes:
+        # /actuator/health/liveness and /readiness
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
   metrics:
     tags:
       application: ${spring.application.name}
@@ -133,7 +139,7 @@ springdoc:
 logging:
   level:
     root: INFO
-    ebi.api_gateway: DEBUG
+    ebi.api_gateway: ${LOG_LEVEL:INFO}
     org.springframework.security: INFO
     org.hibernate.SQL: WARN
   pattern:

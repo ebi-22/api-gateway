@@ -7,6 +7,7 @@ import ebi.api_gateway.security.JwtAuthenticationFilter;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.Filter;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -50,12 +51,14 @@ public class SecurityConfig {
             "/api-docs/**",
             "/swagger-ui/**",
             "/swagger-ui.html",
-            "/actuator/health",
+            "/actuator/health/**",
             "/actuator/info"
     };
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http,
+            @Value("${server.port:8080}") int serverPort,
+            @Value("${management.server.port:${server.port:8080}}") int managementPort) throws Exception {
         http
             // Uses the corsConfigurationSource bean; must precede authentication because
             // browsers send preflight requests without credentials
@@ -70,6 +73,10 @@ public class SecurityConfig {
                 // The original request was already authorized; re-checking would turn errors into 401s
                 .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                 .requestMatchers(PUBLIC_ENDPOINTS).permitAll()
+                // Scrapers cannot obtain a JWT; a separate management port is internal by design
+                .requestMatchers(request -> managementPort != serverPort
+                        && request.getLocalPort() == managementPort
+                        && "/actuator/prometheus".equals(request.getRequestURI())).permitAll()
                 .requestMatchers("/actuator/**").hasAuthority("ROLE_ADMIN")
                 .anyRequest().authenticated())
             .authenticationProvider(authenticationProvider())

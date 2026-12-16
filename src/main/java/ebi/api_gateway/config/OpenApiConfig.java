@@ -24,7 +24,7 @@ import org.springframework.context.annotation.Configuration;
                 contact = @Contact(name = "EBI Team")
         ),
         servers = {
-                @Server(url = "http://localhost:8080", description = "Local Development"),
+                @Server(url = "/", description = "This server"),
         },
         security = @SecurityRequirement(name = "BearerAuth")
 )

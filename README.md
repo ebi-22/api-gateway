@@ -1,7 +1,7 @@
 # APIShield — Enterprise API Gateway
 
 [![Java](https://img.shields.io/badge/Java-21-orange.svg)](https://openjdk.org/)
-[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.3.4-brightgreen.svg)](https://spring.io/projects/spring-boot)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5.16-brightgreen.svg)](https://spring.io/projects/spring-boot)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16+-blue.svg)](https://www.postgresql.org/)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
@@ -17,17 +17,19 @@
 - ✅ **Authorization** — Role-based access control (RBAC) with Spring Security
 - ✅ **Rate Limiting** — Configurable per-endpoint limits (anti-brute-force)
 - ✅ **Audit Logging** — Persistent request/response logging with search API
+- ✅ **Resilience** — Per-route circuit breakers, timeouts and connection limits
 - ✅ **Metrics & Observability** — Prometheus metrics, health checks, centralized logging
 - ✅ **OpenAPI Documentation** — Interactive Swagger UI with Bearer auth
 
 ### Security Hardening
-- 🔒 **Strong JWT Secrets** — Validates 256-bit minimum at startup
+- 🔒 **Strong JWT Secrets** — Required at startup; weak or published values are refused
 - 🔒 **BCrypt Strength 13** — GPU-resistant password hashing (2026 standard)
 - 🔒 **Soft-Delete Users** — Preserves audit trail integrity
 - 🔒 **No PII in Logs** — Uses user IDs instead of emails
 - 🔒 **Authorization Header Stripping** — Prevents JWT leakage to downstream
-- 🔒 **Request Body Size Limits** — 10 MB hard limit (DoS prevention)
-- 🔒 **X-Forwarded-For Validation** — IP spoofing protection
+- 🔒 **Refresh Token Protection** — Stored as digests; reuse of a rotated token ends all sessions
+- 🔒 **Request Body Size Limits** — 10 MB by default (DoS prevention)
+- 🔒 **X-Forwarded-For Validation** — Honoured only from configured proxies
 - 🔒 **Rate Limit Memory Safety** — Auto-cleanup prevents memory leaks
 
 ---
@@ -38,14 +40,14 @@
 ┌─────────────────────────────────────────────────────────────┐
 │                       API Gateway (Port 8080)                │
 │  ┌────────────────────────────────────────────────────────┐ │
-│  │  Filters: Rate Limit → Request Logging → JWT Auth     │ │
+│  │  Filters: Request Logging → JWT Auth → Rate Limit     │ │
 │  └────────────────────────────────────────────────────────┘ │
 │  ┌────────────────────────────────────────────────────────┐ │
 │  │  Routes:                                                │ │
 │  │    /api/v1/auth/**       → Auth Service (register/login)│ │
 │  │    /api/v1/users/**      → User Management             │ │
 │  │    /api/v1/routes/**     → Route Admin (ADMIN only)    │ │
-│  │    /api/v1/proxy/{id}/** → Downstream Microservices    │ │
+│  │    /api/v1/proxy/**      → Downstream Microservices    │ │
 │  │    /api/v1/audit-logs/** → Audit Search (ADMIN only)   │ │
 │  └────────────────────────────────────────────────────────┘ │
 │  ┌────────────────────────────────────────────────────────┐ │
@@ -90,7 +92,8 @@ cd api-gateway
 ```sql
 CREATE DATABASE api_gateway_db;
 CREATE USER gateway_user WITH ENCRYPTED PASSWORD 'your_secure_password';
-GRANT ALL PRIVILEGES ON DATABASE api_gateway_db TO gateway_user;
+-- Flyway creates the tables, so the user must own the database (required on PostgreSQL 15+)
+ALTER DATABASE api_gateway_db OWNER TO gateway_user;
 ```
 
 ### 3. Configure Environment Variables
@@ -100,7 +103,12 @@ GRANT ALL PRIVILEGES ON DATABASE api_gateway_db TO gateway_user;
 $env:DB_URL="jdbc:postgresql://localhost:5432/api_gateway_db"
 $env:DB_USERNAME="gateway_user"
 $env:DB_PASSWORD="your_secure_password"
-$env:JWT_SECRET="ThisMustBeAtLeast32CharactersLongForHMACSHA256Security!!"
+$bytes = New-Object byte[] 48
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+$env:JWT_SECRET = [Convert]::ToBase64String($bytes)
+# Creates the first administrator; only needed on the first start
+$env:BOOTSTRAP_ADMIN_EMAIL="admin@example.com"
+$env:BOOTSTRAP_ADMIN_PASSWORD="at-least-12-characters"
 ```
 
 **Linux/macOS (Bash):**
@@ -108,8 +116,13 @@ $env:JWT_SECRET="ThisMustBeAtLeast32CharactersLongForHMACSHA256Security!!"
 export DB_URL="jdbc:postgresql://localhost:5432/api_gateway_db"
 export DB_USERNAME="gateway_user"
 export DB_PASSWORD="your_secure_password"
-export JWT_SECRET="ThisMustBeAtLeast32CharactersLongForHMACSHA256Security!!"
+export JWT_SECRET="$(openssl rand -base64 48)"
+# Creates the first administrator; only needed on the first start
+export BOOTSTRAP_ADMIN_EMAIL="admin@example.com"
+export BOOTSTRAP_ADMIN_PASSWORD="at-least-12-characters"
 ```
+
+> Keep the same `JWT_SECRET` across restarts and instances: changing it invalidates all access tokens.
 
 > **⚠️ SECURITY WARNING:** Never commit `JWT_SECRET` to version control. Use environment variables or a secret manager (AWS Secrets Manager, HashiCorp Vault, etc.).
 
@@ -178,6 +191,7 @@ Once running, access the interactive API documentation:
 | File | Purpose |
 |------|---------|
 | `src/main/resources/application.yaml` | Main configuration (database, JWT, rate limiting) |
+| `src/main/resources/application-prod.yaml` | Overrides for `SPRING_PROFILES_ACTIVE=prod` |
 | `src/main/resources/db/migration/V1_*.sql` | Flyway database migrations |
 | `pom.xml` | Maven dependencies and build configuration |
 
@@ -187,37 +201,59 @@ Once running, access the interactive API documentation:
 |----------|---------|-------------|
 | `DB_URL` | `jdbc:postgresql://localhost:5432/api_gateway_db` | Database connection URL |
 | `DB_USERNAME` | `postgres` | Database username |
-| `DB_PASSWORD` | `postgres` | Database password |
-| `JWT_SECRET` | *(See warning below)* | HMAC-SHA256 signing key (min 32 chars) |
+| `DB_PASSWORD` | *(none)* | Database password |
+| `DB_POOL_SIZE` | `10` | Maximum database connections per instance |
+| `JWT_SECRET` | *(none, required)* | HMAC signing key (min 32 bytes) |
 | `JWT_ACCESS_EXPIRATION` | `900000` | Access token TTL in ms (15 min) |
 | `JWT_REFRESH_EXPIRATION` | `604800000` | Refresh token TTL in ms (7 days) |
+| `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` | *(none)* | First administrator, created only if none exists |
 | `SERVER_PORT` | `8080` | HTTP server port |
-
-> **⚠️ JWT_SECRET MUST BE CHANGED IN PRODUCTION!**  
-> The default value in `application.yaml` is for development only. Generate a strong secret:
-> ```bash
-> openssl rand -base64 32
-> ```
+| `MANAGEMENT_PORT` | `9090` | Health and metrics port (`prod` profile only) |
+| `TRUSTED_PROXIES` | `127.0.0.1,::1` | Load balancer IPs/CIDRs whose `X-Forwarded-For` is believed |
+| `CORS_ALLOWED_ORIGINS` | localhost:3000, :4200 | Allowed browser origins (none by default in `prod`) |
+| `RATE_LIMIT_DEFAULT_PER_MINUTE` | `60` | Limit per user, or per IP when unauthenticated |
+| `RATE_LIMIT_AUTH_PER_MINUTE` | `10` | Limit per IP on `/api/v1/auth/**` |
+| `USER_SERVICE_URL`, `ORDER_SERVICE_URL` | *(none)* | Override the target URI stored for that route |
+| `PROXY_CONNECT_TIMEOUT`, `PROXY_RESPONSE_TIMEOUT` | `5s`, `30s` | Downstream timeouts |
+| `PROXY_MAX_CONNECTIONS_PER_HOST` | `50` | Concurrent requests per downstream host |
+| `PROXY_MAX_REQUEST_BODY` | `10MB` | Larger requests get a 413 |
+| `LOG_LEVEL` | `INFO` | Level for this application's own loggers |
 
 ### Rate Limiting
 
-Configure in `application.yaml`:
+Each user (or IP, when unauthenticated) may burst up to the per-minute limit, which then refills
+steadily. Authentication endpoints have a separate per-IP budget.
 
-```yaml
-rate-limiting:
-  enabled: true
-  default-requests-per-minute: 60     # General endpoints
-  auth-requests-per-minute: 10        # Auth endpoints (anti-brute-force)
-```
+**Note:** Counters are held in memory per instance. With N instances the effective limit is up to
+N times the configured one; use a shared store such as Redis if you need an exact global limit.
 
-**Note:** Current implementation uses in-memory storage. For multi-instance deployments, replace with Redis.
+> Behind a load balancer you **must** set `TRUSTED_PROXIES`. Otherwise every client appears to have
+> the balancer's IP and they all share one limit.
 
 ### Dynamic Routes
+
+A request goes to the route with the most specific matching `path_pattern`. If no pattern matches,
+the first segment after `/proxy/` is tried as a route ID. `strip_prefix` is the number of leading
+path segments to remove: with `3`, `/api/v1/proxy/users/1` is forwarded as `/users/1`.
+
+Downstream services receive these headers and never the JWT. Client-supplied values are discarded,
+but the headers are only trustworthy if the services are **unreachable except through the gateway**:
+
+| Header | Content |
+|--------|---------|
+| `X-Auth-User-Id`, `X-Auth-Roles` | Authenticated user and comma-separated roles |
+| `X-Forwarded-For`, `-Proto`, `-Host` | Original client IP, scheme and host |
+| `X-Request-ID` | Correlation ID, also returned to the client and written to the logs |
+
+| Gateway response | Meaning |
+|------------------|---------|
+| `502` / `504` | Service unreachable / did not respond in time |
+| `503` | Route disabled, circuit breaker open, or connection limit reached |
 
 Routes are stored in the `gateway_routes` table and can be managed via:
 
 - **Admin API:** `POST /api/v1/routes` (requires `ROLE_ADMIN`)
-- **Direct DB Insert:**
+- **Direct DB Insert** (picked up within 10 seconds):
   ```sql
   INSERT INTO gateway_routes (route_id, service_name, uri, path_pattern, strip_prefix, enabled)
   VALUES ('payment-service', 'Payment Service', 'http://localhost:8083', '/api/v1/proxy/payments/**', 3, true);
@@ -234,17 +270,20 @@ Routes are stored in the `gateway_routes` table and can be managed via:
 | `/actuator/health` | Health check | Public |
 | `/actuator/info` | App info | Public |
 | `/actuator/metrics` | Application metrics | Admin only |
-| `/actuator/prometheus` | Prometheus metrics | Admin only |
+| `/actuator/health/liveness`, `/readiness` | Orchestrator probes | Public |
+| `/actuator/prometheus` | Prometheus metrics | Admin only; open on the management port |
+
+With the `prod` profile all of these move to `MANAGEMENT_PORT` (9090). Do not expose that port publicly.
 
 ### Centralized Logging
 
 Application logs are written to:
-- **Console:** `STDOUT` (structured format)
-- **File:** `logs/api-gateway.log` (rotated automatically)
+- **Default profile:** console and `logs/api-gateway.log` (rotated automatically)
+- **`prod` profile:** JSON (ECS) on `STDOUT` only
 
 ### Audit Logs
 
-All HTTP requests are logged to the `audit_logs` table:
+All HTTP requests except health probes and metric scrapes are logged to the `audit_logs` table:
 
 ```sql
 SELECT * FROM audit_logs 
@@ -279,7 +318,10 @@ src/main/resources/db/migration/
 ├── V1_003__create_user_roles_table.sql
 ├── V1_004__create_refresh_tokens_table.sql
 ├── V1_005__create_gateway_routes_table.sql
-└── V1_006__create_audit_logs_table.sql
+├── V1_006__create_audit_logs_table.sql
+├── V1_007__harden_refresh_tokens.sql
+├── V1_008__allow_email_reuse_after_soft_delete.sql
+└── V1_009__relax_audit_log_method_check.sql
 ```
 
 **Important:** Never modify applied migrations. Create new migrations for schema changes.
@@ -289,6 +331,8 @@ src/main/resources/db/migration/
 ## 🧪 Testing
 
 ### Run All Tests
+
+Integration tests start their own PostgreSQL; neither Docker nor a local database is needed.
 
 ```bash
 # Windows
@@ -310,59 +354,13 @@ The packaged JAR is created at: `target/api-gateway-0.0.1-SNAPSHOT.jar`
 
 ## 🐳 Docker Deployment
 
-### Build Docker Image
-
-```dockerfile
-FROM eclipse-temurin:21-jre-alpine
-WORKDIR /app
-COPY target/api-gateway-0.0.1-SNAPSHOT.jar app.jar
-EXPOSE 8080
-ENTRYPOINT ["java", "-jar", "app.jar"]
-```
-
 ```bash
-docker build -t api-gateway:latest .
-docker run -p 8080:8080 \
-  -e DB_URL=jdbc:postgresql://host.docker.internal:5432/api_gateway_db \
-  -e DB_USERNAME=gateway_user \
-  -e DB_PASSWORD=your_password \
-  -e JWT_SECRET=your_secret \
-  api-gateway:latest
+cp .env.example .env      # then set DB_PASSWORD, JWT_SECRET and the bootstrap admin
+docker compose up --build
 ```
 
-### Docker Compose
-
-```yaml
-version: '3.8'
-services:
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_DB: api_gateway_db
-      POSTGRES_USER: gateway_user
-      POSTGRES_PASSWORD: gateway_pass
-    ports:
-      - "5432:5432"
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-
-  api-gateway:
-    build: .
-    ports:
-      - "8080:8080"
-    environment:
-      DB_URL: jdbc:postgresql://postgres:5432/api_gateway_db
-      DB_USERNAME: gateway_user
-      DB_PASSWORD: gateway_pass
-      JWT_SECRET: YourProductionSecretKeyMustBeAtLeast32Characters!!
-    depends_on:
-      - postgres
-
-volumes:
-  pgdata:
-```
-
-Run with: `docker-compose up`
+The image runs as a non-root user with the `prod` profile: Swagger is disabled, and health and
+metrics are on port 9090.
 
 ---
 
@@ -370,16 +368,15 @@ Run with: `docker-compose up`
 
 ### Production Checklist
 
-- [ ] **Change JWT_SECRET** — Generate strong 256-bit key
-- [ ] **Enable HTTPS** — Use TLS 1.3 with valid certificate
-- [ ] **Configure Trusted Proxies** — Update `X-Forwarded-For` validation in `ProxyService` and `RateLimitFilter`
-- [ ] **Review CORS Origins** — Set allowed origins in `application.yaml`
-- [ ] **Enable WAF** — Use AWS WAF, Cloudflare, or similar
-- [ ] **Rotate Secrets** — Implement key rotation strategy
-- [ ] **Database Encryption** — Enable PostgreSQL TLS connections
+- [ ] **Use the `prod` profile** — `SPRING_PROFILES_ACTIVE=prod` (the Docker image does this)
+- [ ] **Remove the bootstrap admin variables** after the first start
+- [ ] **Terminate HTTPS** at the load balancer and set `TRUSTED_PROXIES` to its address range
+- [ ] **Set `CORS_ALLOWED_ORIGINS`** to your frontends
+- [ ] **Keep port 9090 and the downstream services internal**
 - [ ] **Secrets Management** — Use AWS Secrets Manager, HashiCorp Vault, or Azure Key Vault
-- [ ] **Rate Limiting** — Replace in-memory implementation with Redis for multi-instance
-- [ ] **Circuit Breaker** — Add Resilience4j for downstream service resilience
+- [ ] **Database Encryption** — Enable PostgreSQL TLS connections
+- [ ] **Audit log retention** — `audit_logs` grows with every request; partition or archive it
+- [ ] **Rate Limiting** — Move counters to Redis if running several instances
 
 ### Vulnerability Disclosure
 
@@ -441,17 +438,17 @@ api-gateway/
 | Layer | Technology |
 |-------|-----------|
 | **Language** | Java 21 |
-| **Framework** | Spring Boot 3.3.4 |
-| **Security** | Spring Security 6.x + JWT (JJWT 0.12.6) |
+| **Framework** | Spring Boot 3.5.16 |
+| **Security** | Spring Security 6.x + JWT (JJWT 0.12.7) |
 | **Database** | PostgreSQL 16+ |
 | **ORM** | Spring Data JPA + Hibernate |
 | **Migrations** | Flyway |
 | **Validation** | Jakart Bean Validation |
-| **Mapping** | MapStruct 1.5.5 |
-| **API Docs** | Springdoc OpenAPI 2.6.0 |
+| **Mapping** | MapStruct 1.6.3 |
+| **API Docs** | Springdoc OpenAPI 2.8.17 |
 | **Metrics** | Micrometer + Prometheus |
 | **Build Tool** | Maven 3.9+ |
-| **Testing** | JUnit 5 + Mockito + H2 (in-memory) |
+| **Testing** | JUnit 5 + Mockito + embedded PostgreSQL |
 
 ---
 
