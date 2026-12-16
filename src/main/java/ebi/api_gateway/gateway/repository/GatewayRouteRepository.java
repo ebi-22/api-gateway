@@ -12,7 +12,8 @@ public interface GatewayRouteRepository extends JpaRepository<GatewayRoute, Long
 
     List<GatewayRoute> findAllByEnabledTrue();
 
-    Optional<GatewayRoute> findByRouteId(String routeId);
 
     boolean existsByRouteId(String routeId);
+
+    Optional<GatewayRoute> findByPathPattern(String pathPattern);
 }

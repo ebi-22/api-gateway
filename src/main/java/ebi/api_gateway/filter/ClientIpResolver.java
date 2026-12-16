@@ -56,6 +56,10 @@ public class ClientIpResolver {
         return client;
     }
 
+    public boolean isFromTrustedProxy(HttpServletRequest request) {
+        return isTrustedProxy(request.getRemoteAddr());
+    }
+
     private boolean isTrustedProxy(String ip) {
         try {
             return trustedProxies.stream().anyMatch(proxy -> proxy.matches(ip));
